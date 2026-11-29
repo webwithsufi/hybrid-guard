@@ -9,10 +9,9 @@
 ---
 
 ## 📺 3-Minute Demo Video
-[![Watch HybridGuard Demo Video](https://img.shields.io/badge/YouTube-Watch%203--Minute%20Demo%20Video-red?style=for-the-badge&logo=youtube)](https://youtu.be/YOUR_DEMO_VIDEO_ID)
 
-> **Judge Link:** [Watch 3-Minute Demo Video on YouTube](https://youtu.be/YOUR_DEMO_VIDEO_ID)  
-> *Demonstrates live Google Search pre-click scanning with Gemini Nano, active device sensor blocking, 1-click cookie auto-reject, instant privacy policy checker, and Cloudflare/Stripe-styled SaaS analytics dashboard.*
+> 🎥 **[Watch Official Demo Video on YouTube →](https://youtu.be/luo8kgAlVCs)**  
+> *Demonstrates live Google Search pre-click scanning with Gemini Nano, active Main-World device sensor blocking, 1-click cookie auto-reject, instant privacy policy checker, and Stripe/Cloudflare-styled SaaS analytics dashboard.*
 
 ---
 
@@ -41,14 +40,14 @@ Every day, billions of web users click dangerous search links, blindly click *"A
 - **Executive Floating Notification:** Tells the user in plain English what clicking "Accept All" allows (third-party cross-site ad profiling).
 - **1-Click Auto-Reject:** Finds and clicks the website's *"Reject All"*, *"Decline"*, or *"Essential Only"* button automatically.
 
-### 3. Active Hardware Sensor & Anti-Snooping Firewall (`/extension/src/content-page.ts`)
-- **Main-World Active Protection (`run_at: document_start`):** Actively intercepts and denies browser API hooks before page scripts can execute:
+### 3. Active Hardware Sensor & Anti-Snooping Firewall (`/extension/src/content-firewall-main.ts`)
+- **Main-World Active Protection (`world: "MAIN"`, `run_at: document_start`):** Actively intercepts and denies browser API hooks before page scripts can execute:
   - `navigator.mediaDevices.getUserMedia` (Camera & Microphone)
   - `navigator.geolocation.getCurrentPosition` & `watchPosition` (GPS Location Tracking)
   - `navigator.clipboard.readText` & `read` (Clipboard Password/Token Snooping)
   - `Notification.requestPermission` (Push Notification Spam)
 - **High-Contrast Shield Toasts:** Displays immediate notification when an access attempt is blocked with an option to *"Allow Once"* for trusted sessions.
-- **Dual Scope Controls:** Supports per-site customizations in the Chrome Extension popup, backed by global defaults.
+- **Dual Scope Controls:** Supports per-site customizations in the Chrome Extension popup, backed by global defaults and real-time Firestore telemetry.
 
 ### 4. Executive Light-Mode SaaS Privacy Dashboard (`/web`)
 - **Stripe / Cloudflare Aesthetic:** Pure light-mode design (`#F8FAFC` slate background, `#FFFFFF` cards, `#0F172A` high-contrast typography, zero dark mode or neon clichés).
@@ -105,7 +104,7 @@ HybridGuard strictly uses **`@firebase/ai`** for 100% of its generative AI opera
 │   └── Executive Letter Grade (A+ to F) & Cookie Opt-Out Advice                         │
 │                                                                                        │
 │   ▼                                                                                    │
-│   [ Cloud Firestore ] ── `domain_audits` collection (Real-time `onSnapshot` sync)      │
+│   [ Cloud Firestore ] ── `domain_audits` & `telemetry` (Real-time `onSnapshot` sync)   │
 │                                                                                        │
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -155,8 +154,9 @@ hybrid-guard/
 │   ├── build.js                     # Esbuild orchestrator for service worker & content scripts
 │   ├── src/
 │   │   ├── background.ts            # Service worker: URL fetch, zero-PII scrub, Firestore write
+│   │   ├── content-firewall-main.ts # Main-world hardware sensor firewall (document_start)
 │   │   ├── content-serp.ts          # Pre-click SERP firewall with click interception
-│   │   ├── content-page.ts          # Page-world active firewall & cookie modal advisor
+│   │   ├── content-page.ts          # Isolated-world toast & cookie dark-pattern advisor
 │   │   ├── content-bridge.ts        # Dashboard <-> Extension storage synchronization bridge
 │   │   ├── lib/
 │   │   │   ├── firebase.ts          # Firebase App Check & @firebase/ai initialization
@@ -254,7 +254,7 @@ Load the unpacked extension into Chrome:
 3. **Cookie Auto-Reject:**
    - Visit any site with a cookie banner (e.g. `land-book.com`): observe the HybridGuard floating advisor in the bottom-right corner and click **"Auto-Reject for Me"**.
 4. **Hardware Sensor Firewall:**
-   - Visit any site requesting camera, mic, or location: observe the immediate block and the high-contrast toast.
+   - Visit any site requesting camera, mic, or location (e.g. `webcamtests.com` or `mictests.com`): observe the immediate block and the high-contrast toast.
 5. **Dashboard & Instant Policy Checker:**
    - Open `http://localhost:3000`.
    - Paste `tiktok.com` into the Instant Privacy Policy Checker: view the Grade C assessment with data broker sharing and video watch history analytics.
