@@ -8,14 +8,16 @@ const currentHref = window.location.href.toLowerCase();
 if (
   currentHref.includes("google.com/search") ||
   currentHref.includes("localhost:3000") ||
+  currentHref.includes("127.0.0.1:3000") ||
   currentHref.includes("test-serp.html")
 ) {
   // Excluded domain
 } else {
-  // 1. Immediately inject the Page-World Active Firewall before any site scripts execute
-  injectPageWorldFirewall();
+  // 1. Immediately sync shield rules from chrome.storage.local and start listening for MAIN-world blocks
+  initSiteSettings();
+  listenForBlockedEvents();
 
-  // 2. Setup listeners and UI advisors
+  // 2. Setup UI advisors once DOM is ready
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", initAdvisors);
   } else {
@@ -53,6 +55,29 @@ let activeSiteSettings: SiteShieldSettings = {
   warnCookies: true
 };
 
+function postToMainWorld(payload: Record<string, unknown>) {
+  try {
+    window.postMessage(payload, "*");
+    for (let i = 0; i < window.frames.length; i++) {
+      try {
+        window.frames[i].postMessage(payload, "*");
+      } catch {
+        // Ignore cross-origin frame postMessage issues
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function syncShieldStateToMainWorld(state: SiteShieldSettings) {
+  postToMainWorld({
+    source: "HYBRIDGUARD_ISOLATED",
+    type: "SYNC_SHIELD_STATE",
+    state
+  });
+}
+
 async function initSiteSettings() {
   try {
     const domain = window.location.hostname.toLowerCase();
@@ -70,7 +95,7 @@ async function initSiteSettings() {
       warnCookies: siteOverrides.warnCookies !== undefined ? siteOverrides.warnCookies : globalRules.warnCookies
     };
 
-    window.dispatchEvent(new CustomEvent("hg_sync_site_settings", { detail: activeSiteSettings }));
+    syncShieldStateToMainWorld(activeSiteSettings);
   } catch (err) {
     // ignore
   }
@@ -79,7 +104,7 @@ async function initSiteSettings() {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === "SITE_SETTINGS_UPDATED" && msg.payload) {
     activeSiteSettings = { ...activeSiteSettings, ...msg.payload };
-    window.dispatchEvent(new CustomEvent("hg_sync_site_settings", { detail: activeSiteSettings }));
+    syncShieldStateToMainWorld(activeSiteSettings);
   }
   if (msg.type === "GLOBAL_RULES_UPDATED") {
     initSiteSettings();
@@ -100,174 +125,7 @@ if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
 function initAdvisors() {
   initSiteSettings();
   injectStyles();
-  listenForBlockedEvents();
   observeCookieBanners();
-}
-
-// 1. Page-World Active Firewall: Intercepts & actively blocks device sensors by default
-function injectPageWorldFirewall() {
-  try {
-    const script = document.createElement("script");
-    script.textContent = `
-      (function() {
-        if (window.__hg_active_firewall_installed) return;
-        window.__hg_active_firewall_installed = true;
-        window.__hg_allowed_once = new Set();
-        window.__hg_site_settings = {
-          blockCameraMic: true,
-          blockLocation: true,
-          blockClipboard: true,
-          warnCookies: true
-        };
-
-        window.addEventListener("hg_sync_site_settings", function(e) {
-          if (e.detail) {
-            window.__hg_site_settings = Object.assign(window.__hg_site_settings || {}, e.detail);
-            console.log("[HybridGuard] Live site firewall settings updated:", window.__hg_site_settings);
-          }
-        });
-
-        window.addEventListener("hg_allow_once_action", function(e) {
-          if (e.detail && e.detail.type) {
-            window.__hg_allowed_once.add(e.detail.type);
-            console.log("[HybridGuard] Permission temporarily allowed once for:", e.detail.type);
-          }
-        });
-
-        function dispatchBlockedEvent(type, label) {
-          window.dispatchEvent(new CustomEvent("hg_active_blocked_event", {
-            detail: { type: type, label: label, domain: window.location.hostname }
-          }));
-        }
-
-        // 1. Actively Block navigator.mediaDevices.getUserMedia (Camera & Microphone)
-        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          const originalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-          navigator.mediaDevices.getUserMedia = function(constraints) {
-            if (window.__hg_site_settings && window.__hg_site_settings.blockCameraMic === false) {
-              return originalGetUserMedia(constraints);
-            }
-
-            const hasVideo = constraints && (constraints.video === true || typeof constraints.video === "object");
-            const hasAudio = constraints && (constraints.audio === true || typeof constraints.audio === "object");
-            const permType = (hasVideo && hasAudio) ? "camera_mic" : hasVideo ? "camera" : "microphone";
-            const label = (hasVideo && hasAudio) ? "Camera & Microphone" : hasVideo ? "Camera" : "Microphone";
-
-            if (window.__hg_allowed_once.has("camera") || window.__hg_allowed_once.has("microphone") || window.__hg_allowed_once.has("camera_mic")) {
-              return originalGetUserMedia(constraints);
-            }
-
-            dispatchBlockedEvent(permType, label);
-            return Promise.reject(new DOMException("Access blocked by HybridGuard Active Privacy Shield", "NotAllowedError"));
-          };
-        }
-
-        // 2. Actively Block navigator.geolocation (GPS Location)
-        if (navigator.geolocation) {
-          const originalGetCurrentPosition = navigator.geolocation.getCurrentPosition.bind(navigator.geolocation);
-          navigator.geolocation.getCurrentPosition = function(successCallback, errorCallback, options) {
-            if (window.__hg_site_settings && window.__hg_site_settings.blockLocation === false) {
-              return originalGetCurrentPosition(successCallback, errorCallback, options);
-            }
-
-            if (window.__hg_allowed_once.has("location")) {
-              return originalGetCurrentPosition(successCallback, errorCallback, options);
-            }
-            dispatchBlockedEvent("location", "GPS Location");
-            if (typeof errorCallback === "function") {
-              setTimeout(function() {
-                errorCallback({
-                  code: 1,
-                  message: "Location access blocked by HybridGuard Active Privacy Shield",
-                  PERMISSION_DENIED: 1,
-                  POSITION_UNAVAILABLE: 2,
-                  TIMEOUT: 3
-                });
-              }, 10);
-            }
-          };
-
-          if (navigator.geolocation.watchPosition) {
-            const originalWatchPosition = navigator.geolocation.watchPosition.bind(navigator.geolocation);
-            navigator.geolocation.watchPosition = function(successCallback, errorCallback, options) {
-              if (window.__hg_site_settings && window.__hg_site_settings.blockLocation === false) {
-                return originalWatchPosition(successCallback, errorCallback, options);
-              }
-
-              if (window.__hg_allowed_once.has("location")) {
-                return originalWatchPosition(successCallback, errorCallback, options);
-              }
-              dispatchBlockedEvent("location", "GPS Location");
-              if (typeof errorCallback === "function") {
-                setTimeout(function() {
-                  errorCallback({
-                    code: 1,
-                    message: "Location tracking blocked by HybridGuard Active Privacy Shield",
-                    PERMISSION_DENIED: 1,
-                    POSITION_UNAVAILABLE: 2,
-                    TIMEOUT: 3
-                  });
-                }, 10);
-              }
-              return -1;
-            };
-          }
-        }
-
-        // 3. Actively Block navigator.clipboard.read & readText (Clipboard Snooping)
-        if (navigator.clipboard) {
-          if (navigator.clipboard.readText) {
-            const originalReadText = navigator.clipboard.readText.bind(navigator.clipboard);
-            navigator.clipboard.readText = function() {
-              if (window.__hg_site_settings && window.__hg_site_settings.blockClipboard === false) {
-                return originalReadText();
-              }
-
-              if (window.__hg_allowed_once.has("clipboard")) {
-                return originalReadText();
-              }
-              dispatchBlockedEvent("clipboard", "Clipboard Snooping");
-              return Promise.reject(new DOMException("Clipboard snooping blocked by HybridGuard Active Privacy Shield", "NotAllowedError"));
-            };
-          }
-
-          if (navigator.clipboard.read) {
-            const originalRead = navigator.clipboard.read.bind(navigator.clipboard);
-            navigator.clipboard.read = function() {
-              if (window.__hg_site_settings && window.__hg_site_settings.blockClipboard === false) {
-                return originalRead();
-              }
-
-              if (window.__hg_allowed_once.has("clipboard")) {
-                return originalRead();
-              }
-              dispatchBlockedEvent("clipboard", "Clipboard Snooping");
-              return Promise.reject(new DOMException("Clipboard snooping blocked by HybridGuard Active Privacy Shield", "NotAllowedError"));
-            };
-          }
-        }
-
-        // 4. Actively Block Notification.requestPermission (Notification Spam)
-        if (window.Notification && window.Notification.requestPermission) {
-          const originalRequestPermission = window.Notification.requestPermission.bind(window.Notification);
-          window.Notification.requestPermission = function(callback) {
-            if (window.__hg_allowed_once.has("notification")) {
-              return originalRequestPermission(callback);
-            }
-            dispatchBlockedEvent("notification", "Push Notifications");
-            if (typeof callback === "function") {
-              callback("denied");
-            }
-            return Promise.resolve("denied");
-          };
-        }
-      })();
-    `;
-    (document.head || document.documentElement).appendChild(script);
-    script.remove();
-  } catch (err) {
-    console.warn("[HybridGuard] Could not inject active page firewall:", err);
-  }
 }
 
 // Injected CSS for high-contrast shield toasts and floating advisors
@@ -521,101 +379,133 @@ function injectStyles() {
       to { transform: translateY(0); opacity: 1; }
     }
   `;
-  document.head.appendChild(style);
+  (document.head || document.documentElement).appendChild(style);
 }
 
 // Ensure toast container exists
-function getToastContainer(): HTMLElement {
+function getToastContainer(): HTMLElement | null {
+  injectStyles();
+  const root = document.body || document.documentElement;
+  if (!root) return null;
   let container = document.getElementById("hg-shield-toast-root");
   if (!container) {
     container = document.createElement("div");
     container.id = "hg-shield-toast-root";
     container.className = "hg-shield-toast-container";
-    document.body.appendChild(container);
+    root.appendChild(container);
   }
   return container;
 }
 
 // Show sleek high-contrast shield toast when an active block occurs
-function showActiveBlockedToast(type: string, label: string, domain: string) {
-  const container = getToastContainer();
-  const toastId = `hg-toast-${type}`;
+function showActiveBlockedToast(sensorType: string, sensorLabel: string, domain: string) {
+  const renderToast = () => {
+    const container = getToastContainer();
+    if (!container) return;
 
-  // Prevent duplicate toast if already on screen
-  if (document.getElementById(toastId)) return;
+    const safeId = sensorType.replace(/[^a-z0-9_-]/gi, "_").toLowerCase();
+    const toastId = `hg-toast-${safeId}`;
 
-  const toast = document.createElement("div");
-  toast.id = toastId;
-  toast.className = "hg-shield-toast";
+    // Prevent duplicate toast if already on screen
+    if (document.getElementById(toastId)) return;
 
-  let detailMsg = `This website attempted to access your ${label.toLowerCase()} in the background. HybridGuard actively blocked this request to protect your privacy.`;
+    const toast = document.createElement("div");
+    toast.id = toastId;
+    toast.className = "hg-shield-toast";
 
-  toast.innerHTML = `
-    <div class="hg-toast-header">
-      <div class="hg-toast-title">
-        <span>🛡️</span>
-        <span>Blocked ${label} Access</span>
-      </div>
-      <button class="hg-toast-close" title="Dismiss">✕</button>
-    </div>
-    <div class="hg-toast-body">
-      ${detailMsg}
-    </div>
-    <div class="hg-toast-actions">
-      <button class="hg-toast-btn-block">
-        ✓ Blocked Permanently (Default)
-      </button>
-      <button class="hg-toast-btn-allow">
-        Allow Once
-      </button>
-    </div>
-  `;
+    const detailMsg = `${domain || "This website"} attempted to access your ${sensorLabel.toLowerCase()} in the background. HybridGuard actively blocked this request to protect your privacy.`;
 
-  container.appendChild(toast);
-
-  // Close / Dismiss
-  toast.querySelector(".hg-toast-close")?.addEventListener("click", () => toast.remove());
-  toast.querySelector(".hg-toast-btn-block")?.addEventListener("click", () => toast.remove());
-
-  // Allow Once action
-  toast.querySelector(".hg-toast-btn-allow")?.addEventListener("click", () => {
-    window.dispatchEvent(new CustomEvent("hg_allow_once_action", { detail: { type: type } }));
     toast.innerHTML = `
-      <div style="color: #86efac; font-weight: 600; padding: 4px 0; font-size: 11.5px;">
-        ✓ ${label} temporarily allowed for this session
+      <div class="hg-toast-header">
+        <div class="hg-toast-title">
+          <span>🛡️ HybridGuard Blocked ${sensorLabel}</span>
+        </div>
+        <button class="hg-toast-close" title="Dismiss">✕</button>
+      </div>
+      <div class="hg-toast-body">
+        ${detailMsg}
+      </div>
+      <div class="hg-toast-actions">
+        <button class="hg-toast-btn-block">
+          ✓ Blocked Permanently (Default)
+        </button>
+        <button class="hg-toast-btn-allow">
+          Allow Once
+        </button>
       </div>
     `;
-    setTimeout(() => toast.remove(), 2000);
-  });
 
-  // Auto-dismiss after 10 seconds
-  setTimeout(() => {
-    if (toast.parentElement) toast.remove();
-  }, 10000);
+    container.appendChild(toast);
+
+    // Close / Dismiss
+    toast.querySelector(".hg-toast-close")?.addEventListener("click", () => toast.remove());
+    toast.querySelector(".hg-toast-btn-block")?.addEventListener("click", () => toast.remove());
+
+    // Allow Once action: flip the MAIN world flag for the current session
+    toast.querySelector(".hg-toast-btn-allow")?.addEventListener("click", () => {
+      postToMainWorld({
+        source: "HYBRIDGUARD_ISOLATED",
+        type: "ALLOW_ONCE",
+        sensorType
+      });
+      toast.innerHTML = `
+        <div style="color: #86efac; font-weight: 600; padding: 4px 0; font-size: 11.5px;">
+          ✓ ${sensorLabel} temporarily allowed for this session
+        </div>
+      `;
+      setTimeout(() => toast.remove(), 2000);
+    });
+
+    // Auto-dismiss after 10 seconds
+    setTimeout(() => {
+      if (toast.parentElement) toast.remove();
+    }, 10000);
+  };
+
+  if (document.body) {
+    renderToast();
+  } else {
+    document.addEventListener("DOMContentLoaded", renderToast, { once: true });
+  }
 }
 
 // Track active blocked events and report to background service worker
 const blockedHistory = new Set<string>();
 
 function listenForBlockedEvents() {
-  window.addEventListener("hg_active_blocked_event", ((e: CustomEvent) => {
-    const { type, label, domain } = e.detail || {};
-    if (!type) return;
+  window.addEventListener("message", (event: MessageEvent) => {
+    const data = event.data;
+    if (!data || data.source !== "HYBRIDGUARD_MAIN" || data.type !== "SENSOR_BLOCKED") {
+      return;
+    }
 
-    blockedHistory.add(type);
+    const sensor = String(data.sensor || "Hardware Sensor");
+    const sensorType = String(data.sensorType || sensor);
+    const blockedUrl = String(data.url || window.location.href);
+    const domain = window.location.hostname;
 
-    // 1. Report to background service worker to persist in chrome.storage.local & Firestore
-    chrome.runtime.sendMessage({
-      type: "RECORD_BLOCKED_PERMISSION",
-      payload: {
-        domain: domain || window.location.hostname,
-        permissionType: type
-      }
-    });
+    blockedHistory.add(sensorType);
+
+    // 1. Report to background service worker to persist in chrome.storage.local & Firestore telemetry/global_stats
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: "INCREMENT_BLOCKED_PERMISSION",
+          sensor,
+          domain,
+          url: blockedUrl
+        },
+        () => {
+          void chrome.runtime.lastError;
+        }
+      );
+    } catch {
+      // ignore if extension context invalidated
+    }
 
     // 2. Display sleek high-contrast shield toast
-    showActiveBlockedToast(type, label || type, domain || window.location.hostname);
-  }) as EventListener);
+    showActiveBlockedToast(sensorType, sensor, domain);
+  });
 }
 
 // 2. Cookie Consent Advisor (Dynamic Detection, Auto-Reject & Plain-English Why)

@@ -74,6 +74,21 @@ await build({
   }
 });
 
+console.log("[Build] Step 4c: Bundling content-firewall-main.ts with esbuild (IIFE)...");
+await build({
+  entryPoints: [resolve(__dirname, "src/content-firewall-main.ts")],
+  outfile: resolve(distDir, "content-firewall-main.js"),
+  bundle: true,
+  format: "iife",
+  platform: "browser",
+  target: ["es2022"],
+  define: {
+    "process.env.NODE_ENV": '"production"',
+    "global": "self",
+    "import.meta.env": "{}"
+  }
+});
+
 console.log("[Build] Step 5: Copying manifest.json...");
 copyFileSync(resolve(__dirname, "manifest.json"), resolve(distDir, "manifest.json"));
 

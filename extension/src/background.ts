@@ -1,5 +1,5 @@
 import { db } from "./lib/firebase";
-import { collection, addDoc, serverTimestamp, query, where, getDocs, updateDoc } from "firebase/firestore";
+import { collection, addDoc, serverTimestamp, query, where, getDocs, updateDoc, doc, setDoc, increment } from "firebase/firestore";
 import { scrubPiiLocally } from "./lib/piiScrubber";
 import { getWarmModel, isOfficialDomain, extractHostname } from "./lib/onDeviceFirewall";
 
@@ -357,6 +357,36 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     handleAnalyzePrivacyPolicy(message.payload)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  // Active firewall: Increment blocked permission in Firestore telemetry & local storage
+  if (message.type === "INCREMENT_BLOCKED_PERMISSION") {
+    const sensor = message.sensor || message.payload?.sensor || "Hardware Sensor";
+    const url = message.url || message.payload?.url || "";
+    const domain = (message.domain || message.payload?.domain || extractHostname(url) || "unknown").toLowerCase().trim();
+
+    (async () => {
+      const updatedList = await recordDomainBlockedPermission(domain, sensor);
+      try {
+        await setDoc(
+          doc(db, "telemetry", "global_stats"),
+          {
+            blockedPermissionsCount: increment(1),
+            lastBlockedSensor: sensor,
+            lastBlockedDomain: domain,
+            lastBlockedUrl: url,
+            updatedAt: serverTimestamp()
+          },
+          { merge: true }
+        );
+      } catch (firestoreErr) {
+        console.warn("[HybridGuard] Could not increment Firestore global_stats:", firestoreErr);
+      }
+      return { success: true, updatedList, sensor, domain };
+    })()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ success: false, error: err?.message || "Failed to record block" }));
     return true;
   }
 

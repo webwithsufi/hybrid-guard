@@ -32,6 +32,7 @@ function DashboardContent() {
   const auditIdParam = searchParams.get("auditId");
 
   const [audits, setAudits] = useState<DomainAudit[]>([]);
+  const [liveBlockedCount, setLiveBlockedCount] = useState<number>(0);
   const [selectedAuditId, setSelectedAuditId] = useState<string | null>(null);
   const [activeViewTab, setActiveViewTab] = useState<"report" | "compare">("report");
   const [isProofModalOpen, setIsProofModalOpen] = useState(false);
@@ -106,6 +107,31 @@ function DashboardContent() {
     } catch (err) {
       console.warn("Firestore listener initialization:", err);
       setIsLoading(false);
+    }
+  }, []);
+
+  // Real-time Firestore telemetry/global_stats listener for live blocked permissions count
+  useEffect(() => {
+    try {
+      const statsRef = doc(db, "telemetry", "global_stats");
+      const unsubStats = onSnapshot(
+        statsRef,
+        (docSnap) => {
+          if (docSnap.exists()) {
+            const count = docSnap.data()?.blockedPermissionsCount;
+            setLiveBlockedCount(typeof count === "number" ? count : 0);
+          } else {
+            setLiveBlockedCount(0);
+          }
+        },
+        (error) => {
+          console.warn("[HybridGuard] Telemetry stats listener warning:", error);
+        }
+      );
+
+      return () => unsubStats();
+    } catch (err) {
+      console.warn("Telemetry listener initialization:", err);
     }
   }, []);
 
@@ -328,7 +354,7 @@ function DashboardContent() {
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col font-sans antialiased selection:bg-indigo-500 selection:text-white">
       {/* Top Header & KPI Counters */}
-      <VvipCommandBar audits={audits} />
+      <VvipCommandBar audits={audits} liveBlockedCount={liveBlockedCount} />
 
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">

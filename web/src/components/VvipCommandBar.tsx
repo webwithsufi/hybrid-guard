@@ -7,15 +7,17 @@ import { DomainAudit } from "../types/audit";
 
 interface VvipCommandBarProps {
   audits: DomainAudit[];
+  liveBlockedCount?: number;
 }
 
-export const VvipCommandBar: React.FC<VvipCommandBarProps> = ({ audits }) => {
+export const VvipCommandBar: React.FC<VvipCommandBarProps> = ({ audits, liveBlockedCount = 0 }) => {
   const totalAudits = audits.length;
 
-  // Sum all blocked permissions recorded across audits
-  const totalBlockedPermissions = audits.reduce((acc, a) => {
+  // Sum live telemetry blocked permissions + audit-level blocked permissions
+  const auditBlockedPermissions = audits.reduce((acc, a) => {
     return acc + (a.blockedPermissions ? a.blockedPermissions.length : 0);
   }, 0);
+  const totalBlockedPermissions = liveBlockedCount + auditBlockedPermissions;
 
   // Total PII items scrubbed
   const totalPiiShielded = audits.reduce((acc, a) => {
